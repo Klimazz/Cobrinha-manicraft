@@ -1,0 +1,555 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cobrinha de Blocos</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+
+  body {
+    min-height: 100vh;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    padding: 16px;
+    background: linear-gradient(135deg, #1b1446, #3a1c71 45%, #0f4c5c);
+    color: #fff;
+    font-family: "Courier New", monospace;
+    user-select: none;
+  }
+
+  main {
+    width: min(100%, 560px, calc(100vh - 190px));
+    min-width: 280px;
+    text-align: center;
+  }
+
+  h1 {
+    font-size: clamp(1.4rem, 6vw, 2.2rem);
+    margin-bottom: 10px;
+    color: #ffe14d;
+    text-shadow: 3px 3px 0 #d6336c, 6px 6px 0 rgba(0,0,0,.35);
+  }
+
+  .placar {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 8px;
+    margin-bottom: 10px;
+  }
+
+  .placar div {
+    padding: 6px;
+    background: rgba(0,0,0,.35);
+    border: 3px solid;
+    font-size: .75rem;
+  }
+  .placar div:nth-child(1) { border-color: #4dffb8; }
+  .placar div:nth-child(2) { border-color: #ffe14d; }
+  .placar div:nth-child(3) { border-color: #ff6bb5; }
+  .placar strong { display: block; font-size: 1.4rem; }
+
+  .tabuleiro { position: relative; }
+
+  canvas {
+    display: block;
+    width: 100%;
+    aspect-ratio: 1;
+    border: 5px solid #6ee7ff;
+    box-shadow: 0 0 30px rgba(110,231,255,.45);
+    touch-action: none;
+  }
+
+  .tela {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    align-items: center;
+    gap: 14px;
+    padding: 16px;
+    background: rgba(12,8,35,.78);
+  }
+  .tela[hidden] { display: none; }
+  .tela h2 { font-size: 1.6rem; color: #4dffb8; }
+
+  button {
+    font: bold 1rem "Courier New", monospace;
+    cursor: pointer;
+    color: #1b1446;
+    background: #ffe14d;
+    border: 0;
+    padding: 10px 22px;
+    box-shadow: 0 5px 0 #c98a00;
+  }
+  button:active { transform: translateY(3px); box-shadow: 0 2px 0 #c98a00; }
+
+  .controles {
+    display: none;
+    grid-template-columns: repeat(3, 64px);
+    justify-content: center;
+    gap: 8px;
+    margin-top: 14px;
+  }
+  .controles button { padding: 12px 0; touch-action: manipulation; }
+  .controles [data-dir="cima"] { grid-column: 2; }
+  .controles [data-dir="esquerda"] { grid-column: 1; }
+
+  .dica { margin-top: 12px; font-size: .75rem; opacity: .8; }
+
+  @media (pointer: coarse) {
+    main { width: min(100%, 560px, calc(100vh - 300px)); }
+    .controles { display: grid; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <h1>Cobrinha de Blocos</h1>
+
+  <section class="placar">
+    <div>PONTOS<strong id="pontos">0</strong></div>
+    <div>RECORDE<strong id="recorde">0</strong></div>
+    <div>VELOCIDADE<strong id="velocidade">1.00x</strong></div>
+  </section>
+
+  <div class="tabuleiro">
+    <canvas id="jogo" aria-label="Tabuleiro do jogo"></canvas>
+    <div class="tela" id="tela">
+      <h2 id="titulo">Pronto?</h2>
+      <p id="mensagem">Colete os blocos e não bata nas paredes!</p>
+      <button id="botao">Jogar</button>
+    </div>
+  </div>
+
+  <div class="controles">
+    <button data-dir="cima" aria-label="Cima">▲</button>
+    <button data-dir="esquerda" aria-label="Esquerda">◀</button>
+    <button data-dir="baixo" aria-label="Baixo">▼</button>
+    <button data-dir="direita" aria-label="Direita">▶</button>
+  </div>
+
+  <p class="dica">Setas ou WASD para mover · Espaço para pausar · Deslize no celular</p>
+</main>
+
+<script>
+"use strict";
+
+// ===== Configurações (ajuste como quiser) =====
+const COLUNAS = 20;
+const CELULA = 30;
+const TAMANHO = COLUNAS * CELULA;
+const INTERVALO_INICIAL = 180; // ms por passo
+const INTERVALO_MINIMO = 70;   // velocidade máxima
+const ACELERACAO = 4;          // ms a menos por bloco coletado
+
+const DIRECOES = {
+  cima:     { x: 0,  y: -1 },
+  baixo:    { x: 0,  y: 1 },
+  esquerda: { x: -1, y: 0 },
+  direita:  { x: 1,  y: 0 }
+};
+
+const TECLAS = {
+  arrowup: "cima", w: "cima",
+  arrowdown: "baixo", s: "baixo",
+  arrowleft: "esquerda", a: "esquerda",
+  arrowright: "direita", d: "direita"
+};
+
+const canvas = document.getElementById("jogo");
+const ctx = canvas.getContext("2d");
+const escala = Math.min(window.devicePixelRatio || 1, 2);
+canvas.width = canvas.height = TAMANHO * escala;
+ctx.scale(escala, escala);
+
+const el = id => document.getElementById(id);
+
+// ===== Texturas pixeladas geradas por código (16x16) =====
+const sortear = lista => lista[Math.floor(Math.random() * lista.length)];
+
+function criarTextura(pintar) {
+  const c = document.createElement("canvas");
+  c.width = c.height = 16;
+  const g = c.getContext("2d");
+  for (let y = 0; y < 16; y++) {
+    for (let x = 0; x < 16; x++) {
+      g.fillStyle = pintar(x, y);
+      g.fillRect(x, y, 1, 1);
+    }
+  }
+  // Relevo: bordas claras em cima/esquerda, escuras embaixo/direita
+  g.fillStyle = "rgba(255,255,255,.35)";
+  g.fillRect(0, 0, 16, 1);
+  g.fillRect(0, 1, 1, 15);
+  g.fillStyle = "rgba(0,0,0,.4)";
+  g.fillRect(1, 15, 15, 1);
+  g.fillRect(15, 1, 1, 14);
+  return c;
+}
+
+function minerio(brilhos) {
+  const pedra = ["#8b8b93", "#7b7b84", "#9a9aa2", "#6f6f78"];
+  const manchas = [[3,3], [10,2], [7,7], [2,11], [11,10], [8,13]];
+  return criarTextura((x, y) => {
+    const naMancha = manchas.some(([mx, my]) =>
+      Math.abs(x - mx - 1) + Math.abs(y - my) <= 1 + (mx % 2));
+    return sortear(naMancha ? brilhos : pedra);
+  });
+}
+
+const BLOCOS = [
+  {
+    nome: "grama", pontos: 10, chance: 40,
+    cores: ["#62c43b", "#8b5a2b"],
+    textura: criarTextura((x, y) =>
+      y < 4 + ((x * 7) % 3)
+        ? sortear(["#62c43b", "#4fae2e", "#78d84c"])
+        : sortear(["#8b5a2b", "#74461f", "#9d6b38"]))
+  },
+  {
+    nome: "madeira", pontos: 15, chance: 25,
+    cores: ["#a8743d", "#5e3c1c"],
+    textura: criarTextura(x =>
+      x % 4 === 0
+        ? sortear(["#4f3117", "#5e3c1c"])
+        : sortear(["#a8743d", "#96642f", "#b9854b"]))
+  },
+  {
+    nome: "ouro", pontos: 25, chance: 18,
+    cores: ["#ffd83d", "#fff3a0"],
+    textura: minerio(["#ffd83d", "#f2a900", "#fff3a0"])
+  },
+  {
+    nome: "rubi", pontos: 35, chance: 11,
+    cores: ["#ff3b5c", "#ff9aaa"],
+    textura: minerio(["#ff3b5c", "#c4103a", "#ff9aaa"])
+  },
+  {
+    nome: "cristal", pontos: 50, chance: 6,
+    cores: ["#45e6e0", "#c8fffb"],
+    textura: minerio(["#45e6e0", "#13b5c4", "#c8fffb"])
+  }
+];
+
+function sortearBloco() {
+  let n = Math.random() * BLOCOS.reduce((soma, b) => soma + b.chance, 0);
+  return BLOCOS.find(b => (n -= b.chance) < 0) || BLOCOS[0];
+}
+
+// ===== Estado do jogo =====
+let cobra, caudaAnterior, direcao, fila, item, coletaPendente;
+let particulas, textos, pontos, coletados, intervalo, acumulado;
+let estado = "inicio"; // inicio | jogando | pausado | fim
+let recorde = 0;
+
+try { recorde = Number(localStorage.getItem("cobrinha-recorde")) || 0; } catch (e) {}
+
+function reiniciar() {
+  cobra = [{ x: 6, y: 10 }, { x: 5, y: 10 }, { x: 4, y: 10 }];
+  caudaAnterior = { x: 3, y: 10 };
+  direcao = DIRECOES.direita;
+  fila = [];
+  particulas = [];
+  textos = [];
+  pontos = 0;
+  coletados = 0;
+  intervalo = INTERVALO_INICIAL;
+  acumulado = 0;
+  coletaPendente = false;
+  gerarItem();
+  atualizarPlacar();
+}
+
+function gerarItem() {
+  const livres = [];
+  for (let y = 0; y < COLUNAS; y++) {
+    for (let x = 0; x < COLUNAS; x++) {
+      if (!cobra.some(p => p.x === x && p.y === y)) livres.push({ x, y });
+    }
+  }
+  item = livres.length ? { ...sortear(livres), tipo: sortearBloco() } : null;
+}
+
+function atualizarPlacar() {
+  el("pontos").textContent = pontos;
+  el("recorde").textContent = recorde;
+  el("velocidade").textContent = (INTERVALO_INICIAL / intervalo).toFixed(2) + "x";
+}
+
+// ===== Lógica =====
+function passo() {
+  // O bloco só some quando a cabeça termina de chegar até ele
+  if (coletaPendente) coletar();
+  if (estado !== "jogando") return;
+
+  if (fila.length) direcao = fila.shift();
+
+  const cabeca = { x: cobra[0].x + direcao.x, y: cobra[0].y + direcao.y };
+  const vaiComer = item && cabeca.x === item.x && cabeca.y === item.y;
+  // Se não for crescer, a ponta da cauda sai do lugar e não conta na colisão
+  const corpo = vaiComer ? cobra : cobra.slice(0, -1);
+
+  const bateu =
+    cabeca.x < 0 || cabeca.y < 0 || cabeca.x >= COLUNAS || cabeca.y >= COLUNAS ||
+    corpo.some(p => p.x === cabeca.x && p.y === cabeca.y);
+
+  if (bateu) return terminar("Fim de jogo!");
+
+  caudaAnterior = { ...cobra[cobra.length - 1] };
+  cobra.unshift(cabeca);
+  if (vaiComer) coletaPendente = true;
+  else cobra.pop();
+}
+
+function coletar() {
+  coletaPendente = false;
+  const { x, y, tipo } = item;
+  pontos += tipo.pontos;
+  coletados++;
+  intervalo = Math.max(INTERVALO_MINIMO, INTERVALO_INICIAL - coletados * ACELERACAO);
+
+  const cx = (x + .5) * CELULA, cy = (y + .5) * CELULA;
+  for (let i = 0; i < 22; i++) {
+    particulas.push({
+      x: cx, y: cy,
+      vx: (Math.random() - .5) * 260,
+      vy: (Math.random() - .8) * 260,
+      vida: 1,
+      cor: sortear(tipo.cores)
+    });
+  }
+  textos.push({ x: cx, y: cy, vida: 1, texto: "+" + tipo.pontos, cor: tipo.cores[0] });
+
+  if (pontos > recorde) {
+    recorde = pontos;
+    try { localStorage.setItem("cobrinha-recorde", recorde); } catch (e) {}
+  }
+  atualizarPlacar();
+  gerarItem();
+  if (!item) terminar("Você venceu!");
+}
+
+function mostrarTela(titulo, mensagem, botao) {
+  el("titulo").textContent = titulo;
+  el("mensagem").textContent = mensagem;
+  el("botao").textContent = botao;
+  el("tela").hidden = false;
+}
+
+function iniciar() {
+  if (estado === "fim") reiniciar();
+  // No começo, força o primeiro passo imediatamente (sem "salto" visual)
+  if (estado !== "pausado") acumulado = intervalo;
+  estado = "jogando";
+  el("tela").hidden = true;
+}
+
+function pausar() {
+  if (estado !== "jogando") return;
+  estado = "pausado";
+  mostrarTela("Pausado", "Respire um pouco.", "Continuar");
+}
+
+function terminar(titulo) {
+  estado = "fim";
+  mostrarTela(titulo, `Você fez ${pontos} pontos e coletou ${coletados} blocos.`, "Jogar de novo");
+}
+
+function virar(nome) {
+  if (estado !== "jogando") return;
+  const nova = DIRECOES[nome];
+  const ultima = fila.length ? fila[fila.length - 1] : direcao;
+  const mesmoEixo = (nova.x !== 0) === (ultima.x !== 0);
+  // Guarda até 2 comandos, para curvas rápidas responderem bem
+  if (!mesmoEixo && fila.length < 2) fila.push(nova);
+}
+
+// ===== Desenho =====
+const mistura = (a, b, t) => ({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t });
+const centro = p => ({ x: (p.x + .5) * CELULA, y: (p.y + .5) * CELULA });
+
+function desenharFundo() {
+  for (let y = 0; y < COLUNAS; y++) {
+    for (let x = 0; x < COLUNAS; x++) {
+      ctx.fillStyle = (x + y) % 2 ? "#1d2250" : "#242a61";
+      ctx.fillRect(x * CELULA, y * CELULA, CELULA, CELULA);
+    }
+  }
+}
+
+function desenharItem(tempo) {
+  if (!item) return;
+  const c = centro(item);
+  const flutua = Math.sin(tempo / 220) * 3;
+  const lado = CELULA * .86;
+
+  ctx.fillStyle = "rgba(0,0,0,.35)";
+  ctx.beginPath();
+  ctx.ellipse(c.x, c.y + CELULA * .42, 10 - flutua * .5, 3, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.save();
+  ctx.imageSmoothingEnabled = false; // mantém os pixels nítidos
+  ctx.shadowColor = item.tipo.cores[0];
+  ctx.shadowBlur = 16;
+  ctx.drawImage(item.tipo.textura, c.x - lado / 2, c.y - lado / 2 + flutua - 2, lado, lado);
+  ctx.restore();
+}
+
+function desenharCobra(t) {
+  const n = cobra.length;
+  // Caminho contínuo: cabeça interpolada -> corpo -> cauda interpolada
+  const caminho = [
+    mistura(cobra[1], cobra[0], t),
+    ...cobra.slice(1),
+    mistura(caudaAnterior, cobra[n - 1], t)
+  ].map(centro);
+
+  const pontosCorpo = [];
+  for (let i = 0; i < caminho.length - 1; i++) {
+    const a = caminho[i], b = caminho[i + 1];
+    const amostras = Math.ceil(Math.hypot(b.x - a.x, b.y - a.y) / 5);
+    for (let j = 0; j < amostras; j++) pontosCorpo.push(mistura(a, b, j / amostras));
+  }
+  pontosCorpo.push(caminho[caminho.length - 1]);
+
+  // Contorno
+  ctx.fillStyle = "#0b0d24";
+  pontosCorpo.forEach((p, i) => circulo(p.x, p.y, raio(i, pontosCorpo.length) + 2));
+
+  // Arco-íris, desenhado da cauda para a cabeça
+  for (let i = pontosCorpo.length - 1; i >= 0; i--) {
+    const p = pontosCorpo[i];
+    ctx.fillStyle = `hsl(${(140 + i * 4) % 360}, 90%, 58%)`;
+    circulo(p.x, p.y, raio(i, pontosCorpo.length));
+  }
+
+  desenharCabeca(caminho[0]);
+}
+
+const raio = (i, total) => CELULA * (.43 - .17 * (i / total));
+
+function circulo(x, y, r) {
+  ctx.beginPath();
+  ctx.arc(x, y, r, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+function desenharCabeca(p) {
+  const d = direcao;
+  ctx.fillStyle = "#0b0d24";
+  circulo(p.x, p.y, CELULA * .52);
+  ctx.fillStyle = "#4dffb8";
+  circulo(p.x, p.y, CELULA * .47);
+
+  for (const lado of [-1, 1]) {
+    // (-d.y, d.x) é o vetor perpendicular à direção
+    const ox = p.x + d.x * 5 - d.y * 7 * lado;
+    const oy = p.y + d.y * 5 + d.x * 7 * lado;
+    ctx.fillStyle = "#fff";
+    circulo(ox, oy, 5);
+    ctx.fillStyle = "#111";
+    circulo(ox + d.x * 2, oy + d.y * 2, 2.5);
+  }
+}
+
+function desenharEfeitos(dt) {
+  for (const p of particulas) {
+    p.x += p.vx * dt;
+    p.y += p.vy * dt;
+    p.vy += 500 * dt;
+    p.vida -= dt * 1.6;
+    ctx.globalAlpha = Math.max(p.vida, 0);
+    ctx.fillStyle = p.cor;
+    ctx.fillRect(p.x - 3, p.y - 3, 6, 6);
+  }
+  ctx.font = "bold 20px 'Courier New', monospace";
+  ctx.textAlign = "center";
+  for (const s of textos) {
+    s.y -= 40 * dt;
+    s.vida -= dt;
+    ctx.globalAlpha = Math.max(s.vida, 0);
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = "#000";
+    ctx.strokeText(s.texto, s.x, s.y);
+    ctx.fillStyle = s.cor;
+    ctx.fillText(s.texto, s.x, s.y);
+  }
+  ctx.globalAlpha = 1;
+  particulas = particulas.filter(p => p.vida > 0);
+  textos = textos.filter(s => s.vida > 0);
+}
+
+// ===== Loop principal =====
+let ultimoTempo = performance.now();
+
+function loop(tempo) {
+  const delta = Math.min(Math.max(tempo - ultimoTempo, 0), 100);
+  ultimoTempo = tempo;
+
+  if (estado === "jogando") {
+    acumulado += delta;
+    while (estado === "jogando" && acumulado >= intervalo) {
+      acumulado -= intervalo;
+      passo();
+    }
+  }
+
+  // t vai de 0 a 1 entre um passo e outro: é isso que suaviza o movimento
+  const t = estado === "inicio" || estado === "fim" ? 1 : Math.min(acumulado / intervalo, 1);
+
+  desenharFundo();
+  desenharItem(tempo);
+  desenharCobra(t);
+  desenharEfeitos(estado === "pausado" ? 0 : delta / 1000);
+  requestAnimationFrame(loop);
+}
+
+// ===== Controles =====
+document.addEventListener("keydown", e => {
+  const tecla = e.key.toLowerCase();
+  if (TECLAS[tecla]) {
+    e.preventDefault();
+    virar(TECLAS[tecla]);
+  } else if (tecla === " " || tecla === "p" || tecla === "enter") {
+    e.preventDefault();
+    if (e.repeat) return;
+    estado === "jogando" ? pausar() : iniciar();
+  }
+});
+
+el("botao").addEventListener("click", e => {
+  e.currentTarget.blur();
+  iniciar();
+});
+
+document.querySelectorAll("[data-dir]").forEach(botao =>
+  botao.addEventListener("pointerdown", () => virar(botao.dataset.dir)));
+
+let toque = null;
+canvas.addEventListener("pointerdown", e => {
+  toque = { x: e.clientX, y: e.clientY };
+  canvas.setPointerCapture(e.pointerId);
+});
+canvas.addEventListener("pointermove", e => {
+  if (!toque) return;
+  const dx = e.clientX - toque.x, dy = e.clientY - toque.y;
+  if (Math.max(Math.abs(dx), Math.abs(dy)) < 24) return;
+  virar(Math.abs(dx) > Math.abs(dy)
+    ? (dx > 0 ? "direita" : "esquerda")
+    : (dy > 0 ? "baixo" : "cima"));
+  toque = { x: e.clientX, y: e.clientY };
+});
+canvas.addEventListener("pointerup", () => toque = null);
+canvas.addEventListener("pointercancel", () => toque = null);
+
+document.addEventListener("visibilitychange", () => { if (document.hidden) pausar(); });
+
+reiniciar();
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
